@@ -1,0 +1,39 @@
+# ── Stage 1: Build (TypeScript -> JS) ────────────────────────
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+# Aprovechamos el sistema de capas de Docker para no reinstalar 
+# dependencias si el package.json no ha cambiado
+COPY package*.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY src/ ./src/
+RUN npm run build
+
+# ── Stage 2: Runtime (Entorno Final) ────────────────────────
+FROM node:20-alpine AS runner
+WORKDIR /app
+
+# Establecemos producción para que las librerías se optimicen
+ENV NODE_ENV=production
+
+# Solo instalamos dependencias de producción para reducir el tamaño (~100MB menos)
+COPY package*.json ./
+RUN npm ci --only=production && npm cache clean --force
+
+# Traemos solo el código compilado desde la etapa anterior
+COPY --from=builder /app/dist ./dist
+
+# Seguridad: Evitamos que un atacante tenga permisos de root en el contenedor
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+USER appuser
+
+EXPOSE 3000
+
+# Punto 7: Healthcheck para que Railway sepa si el contenedor está vivo
+HEALTHCHECK --interval=30s --timeout=3s \
+  CMD wget -qO- http://localhost:3000/health || exit 1
+
+# Iniciamos el servidor compilado
+CMD ["node", "dist/server.js"]
